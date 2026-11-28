@@ -35,6 +35,7 @@ Sửa tiếp đúng các lỗi này (đọc mã liên quan trước), rồi báo
 
 @dataclass
 class StageResult:
+    """Kết quả một giai đoạn: đạt hay không, số vòng sửa và output nghiệm thu cuối."""
     id: int
     title: str
     ok: bool
@@ -43,10 +44,12 @@ class StageResult:
 
 
 class OracleError(RuntimeError):
+    """Lỗi khi gọi oracle script (không tìm thấy, quá giờ, output sai định dạng)."""
     pass
 
 
 class Oracle:
+    """Gọi oracle script bên ngoài để liệt kê và nghiệm thu từng giai đoạn một cách độc lập."""
     def __init__(self, script: str | Path, root: str | Path, timeout: int = 900):
         self.script = str(Path(script).resolve())
         self.root = str(Path(root).resolve())
@@ -159,6 +162,7 @@ def exit_code(results: list[StageResult], last_stage_id: int) -> int:
 
 
 def report(results: list[StageResult]) -> str:
+    """Tóm tắt kết quả các giai đoạn đã chạy cho người dùng."""
     if not results:
         return "Không có giai đoạn nào được chạy."
     lines = [f"Đạt {sum(r.ok for r in results)}/{len(results)} giai đoạn đã chạy:"]
