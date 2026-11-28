@@ -24,6 +24,7 @@ STOP = set("là và của có không cho được này đó nay hôm tôi bạn 
 
 
 def fold(t: str) -> str:
+    """Chữ thường, bỏ dấu tiếng Việt (kể cả đ → d) để so khớp không phân biệt dấu."""
     return "".join(c for c in unicodedata.normalize("NFD", t.lower().replace("đ", "d")) if unicodedata.category(c) != "Mn")
 
 
@@ -43,6 +44,7 @@ def lexically_strong(content: str, query: str) -> bool:
 
 @dataclass
 class Hit:
+    """Một kết quả tìm trong bộ nhớ, kèm loại mục, thời điểm lưu và điểm xếp hạng."""
     content: str
     kind: str
     ts: float
@@ -52,6 +54,7 @@ class Hit:
 
 
 def ago(ts: float) -> str:
+    """Khoảng thời gian từ ts đến nay, dạng "3 giờ trước"."""
     d = time.time() - ts
     for unit, sec in (("ngày", 86400), ("giờ", 3600), ("phút", 60)):
         if d >= sec:
@@ -88,6 +91,7 @@ _MEM_DDL = (
 
 
 class Memory:
+    """Kho bộ nhớ SQLite: FTS5 cho tìm theo từ khoá, thêm vector nếu có embedder."""
     def __init__(self, path: str | Path = ":memory:", session: str = "s0", embedder=None):
         self.session, self.embedder = session, embedder
         if path != ":memory:":
@@ -247,6 +251,7 @@ class Memory:
 
 
 def format_hits(hits: list[Hit], limit: int = 2400) -> str:
+    """Ghép các kết quả thành văn bản cho model, dừng khi vượt quá limit ký tự."""
     out, used = [], 0
     for h in hits:
         item = f"[{h.kind} · {ago(h.ts)}] {clip(h.content, 700)}"
@@ -258,6 +263,7 @@ def format_hits(hits: list[Hit], limit: int = 2400) -> str:
 
 
 def memory_tools(mem: Memory, live_turn: "callable") -> dict[str, Tool]:
+    """Tạo tool remember/recall cho agent; live_turn trả về số lượt hiện tại."""
     def remember(text: str) -> str:
         n = mem.add(text, "note", live_turn())
         return "Đã lưu vào bộ nhớ." if n else "Ghi chú này đã có sẵn."
