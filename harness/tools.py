@@ -22,6 +22,7 @@ SKIP_DIRS = {".git", ".harness", "node_modules", "__pycache__", ".venv", "venv",
 
 
 def clip(text: str, limit: int = MAX_OUTPUT) -> str:
+    """Rút gọn text dài quá limit: giữ phần đầu và phần cuối, ghi số ký tự đã cắt."""
     if len(text) <= limit:
         return text
     half = limit // 2
@@ -46,6 +47,7 @@ def closest_block(text: str, old: str, context: int = 1) -> str:
 
 
 def P(type_: str, desc: str, optional: bool = False, nullable: bool = False) -> dict:
+    """Mô tả một tham số của tool (kiểu JSON, mô tả, có bắt buộc hay không)."""
     d = {"type": type_, "description": desc, "optional": optional}
     if nullable:
         d["nullable"] = True
@@ -54,6 +56,7 @@ def P(type_: str, desc: str, optional: bool = False, nullable: bool = False) -> 
 
 @dataclass
 class Tool:
+    """Một tool cho model gọi: tên, mô tả, tham số và hàm thực thi trả về chuỗi."""
     name: str
     description: str
     parameters: dict
@@ -119,6 +122,7 @@ def parse_search_results(page: str, num: int = 5) -> str:
 
 
 def format_searx(data: dict, num: int = 5) -> str:
+    """Định dạng kết quả JSON của SearXNG thành danh sách đánh số: tiêu đề, URL, trích đoạn."""
     out = []
     for r in (data.get("results") or [])[:num]:
         out.append(f"{len(out) + 1}. {r.get('title', '').strip()}\n   {r.get('url', '')}"
@@ -138,6 +142,7 @@ def _allowed_path(p: Path, root: Path) -> bool:
 
 
 class Workspace:
+    """Thư mục làm việc của agent; mọi đường dẫn phải nằm trong root và không chạm vào .harness/."""
     def __init__(self, root: str | Path):
         self.root = Path(root).resolve()
 
@@ -168,6 +173,7 @@ def _walk(base: Path, root: Path | None = None):
 
 
 def build_tools(ws: Workspace, bash_timeout: int = 60, sandbox: bool = True) -> dict[str, Tool]:
+    """Tạo bộ tool cơ bản (đọc/ghi/sửa file, glob, grep, bash, web, todo) gắn với workspace ws."""
     todo_state: list[str] = []
     seen_state: dict[str, tuple[int, int]] = {}  # file -> (mtime_ns, size) tại lần model đọc/ghi gần nhất
 
