@@ -12,6 +12,7 @@ from typing import Callable
 
 @dataclass
 class Reply:
+    """Một lượt trả lời của model: nội dung, phần suy nghĩ, các tool call và số token."""
     content: str = ""
     thinking: str = ""
     tool_calls: list[dict] = field(default_factory=list)  # [{"id", "name", "arguments"(dict)}]
@@ -48,6 +49,7 @@ def detect_repetition(text: str, repeats: int = 3) -> bool:
 
 
 class LMStudioClient:
+    """Client chat streaming cho server OpenAI-compatible (LM Studio, llama-server)."""
     def __init__(self, model: str | None = None, host: str = "http://localhost:1234",
                  temperature: float = 0.2, timeout: int = 600):
         self.model, self.host = model, host.rstrip("/")

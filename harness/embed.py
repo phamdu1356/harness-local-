@@ -8,10 +8,12 @@ import urllib.request
 
 
 class EmbedError(RuntimeError):
+    """Lỗi khi gọi server embedding."""
     pass
 
 
 class EmbedClient:
+    """Gọi endpoint /v1/embeddings để lấy vector float32 cho danh sách văn bản."""
     def __init__(self, host: str, model: str = "embed", timeout: int = 60):
         self.host, self.model, self.timeout = host.rstrip("/"), model, timeout
 
