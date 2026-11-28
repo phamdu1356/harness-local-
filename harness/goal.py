@@ -75,6 +75,7 @@ def completion_problem(changed: list[str], require_change: bool, require_tests: 
 
 @dataclass
 class Item:
+    """Một việc trong kế hoạch mà harness đang nắm."""
     text: str
     status: str = "pending"  # pending | done | blocked
     note: str = ""
@@ -82,6 +83,7 @@ class Item:
 
 @dataclass
 class ItemResult:
+    """Kết quả của một việc sau khi chạy xong: đã xong hoặc bị chặn, kèm ghi chú."""
     index: int
     text: str
     status: str  # done | blocked
@@ -89,12 +91,14 @@ class ItemResult:
 
 
 class GoalResults(list):
+    """Danh sách ItemResult, thêm cờ final_ok cho lần kiểm tra cuối cùng."""
     def __init__(self, items=(), final_ok: bool = True):
         super().__init__(items)
         self.final_ok = final_ok
 
 
 def parse_plan(lines: list[str]) -> list[tuple[str, str]]:
+    """Tách các dòng todo dạng "[x] việc" thành cặp (trạng thái, nội dung); bỏ dòng không khớp."""
     out = []
     for line in lines:
         m = ITEM_RX.match(line)
@@ -104,6 +108,7 @@ def parse_plan(lines: list[str]) -> list[tuple[str, str]]:
 
 
 def norm(text: str) -> str:
+    """Chuẩn hoá nội dung việc để so trùng: chữ thường, bỏ dấu câu và ghi chú "(bị chặn ...)"."""
     return re.sub(r"\W+", " ", re.sub(r"\(bị chặn.*?\)", "", text.lower())).strip()
 
 
@@ -120,6 +125,7 @@ def build_items(todo: list[str], max_items: int) -> list[Item]:
 
 
 def render(items: list[Item], current: int | None = None) -> list[str]:
+    """Hiện danh sách việc dạng todo; việc đang làm (current) đánh dấu "~"."""
     out = []
     for i, it in enumerate(items):
         mark = {"done": "x", "blocked": "!"}.get(it.status, "~" if i == current else " ")
@@ -163,6 +169,7 @@ def snapshot(root: Path) -> dict[str, tuple[int, int]]:
 
 
 def changed_files(before: dict, after: dict) -> list[str]:
+    """Các file bị thêm, sửa hoặc xoá giữa hai ảnh chụp thư mục, bỏ qua file dữ liệu."""
     def noise(p: str) -> bool:
         return Path(p).suffix in DATA_SUFFIX
     changed = {p for p in after if before.get(p) != after[p] and not noise(p)}
@@ -328,6 +335,7 @@ def run_goal(agent, goal: str, step_budget: int = 30, max_items: int = 10, plan_
 
 
 def report(results: list[ItemResult]) -> str:
+    """Tóm tắt kết quả các việc cho người dùng."""
     if not results:
         return "Không có việc nào được thực hiện."
     done = sum(r.status == "done" for r in results)
