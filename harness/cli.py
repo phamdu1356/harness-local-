@@ -142,7 +142,31 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stage-rounds", type=int, default=4, help="số vòng sửa tối đa cho mỗi giai đoạn")
     ap.add_argument("--resume", nargs="?", const="last", metavar="TÊN", help="mở lại phiên đã lưu (mặc định: phiên gần nhất)")
     ap.add_argument("--session", metavar="TÊN", help="lưu phiên này thêm dưới tên TÊN")
+    ap.add_argument("--sessions", action="store_true", help="liệt kê các phiên đã lưu trong workspace rồi thoát")
     return ap
+
+
+def list_sessions(ws_root: Path) -> int:
+    """In các phiên đã lưu (mới nhất trước): tên để --resume, thời gian, số lượt, câu hỏi đầu."""
+    from datetime import datetime
+    sess_dir = ws_root / ".harness" / "sessions"
+    files = sorted((p for p in sess_dir.glob("*.json") if p.stem != "last"),
+                   key=lambda p: p.stat().st_mtime, reverse=True) if sess_dir.is_dir() else []
+    if not files:
+        print(f"Chưa có phiên nào trong {sess_dir}")
+        return 0
+    print(f"Phiên đã lưu trong {sess_dir} (mở lại: --resume TÊN)")
+    for p in files:
+        data = Agent._parse_session(p)
+        if data is None:
+            continue
+        first = next((m.get("content") for m in data["messages"]
+                      if m.get("role") == "user" and isinstance(m.get("content"), str)
+                      and not m["content"].startswith("[")), "")
+        first = " ".join(first.split())
+        when = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        print(f"  {p.stem:<22} {when}  {data['turn']:>3} lượt  {first[:70]}")
+    return 0
 
 
 def _extract_eval_argv(ap: argparse.ArgumentParser, argv: list[str]) -> list[str] | None:
@@ -204,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
         except OracleError as e:
             print(f"✗ {e}", file=sys.stderr)
             return 1
+    if a.sessions:
+        return list_sessions(Path(a.cwd).resolve())
     if a.resume:
         sess_path = Path(a.cwd).resolve() / ".harness" / "sessions" / f"{a.resume}.json"
         if not sess_path.is_file() or Agent._parse_session(sess_path) is None:
@@ -249,10 +275,13 @@ def run(a) -> int:
             if n:
                 ui.w(ui.c("muted", f"◌ đã nhúng bù {n} mục cũ vào bộ nhớ"))
         agent, mcp_servers = make_agent(a, client, ctx, ws, ui, memory, extra)
+        # mỗi phiên một file riêng (không bị phiên sau ghi đè); --resume sẽ lấy lại id cũ trong load()
+        from datetime import datetime
+        agent.session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
 
         def save():
             _ensure_harness_gitignore(ws.root)
-            for n in ("last", a.session):
+            for n in ("last", a.session, agent.session_id):
                 if n:
                     agent.save(sess_dir / f"{n}.json")
 
@@ -263,7 +292,10 @@ def run(a) -> int:
                 pass   # không để lỗi ghi đĩa che mất lỗi gốc
 
         if a.resume:
+            new_id = agent.session_id
             if agent.load(sess_dir / f"{a.resume}.json"):
+                if agent.session_id == new_id and a.resume != "last":
+                    agent.session_id = a.resume   # phiên lưu kiểu cũ (chưa có id): ghi tiếp vào chính file đó
                 ui.w(ui.c("muted", f"◌ đã mở lại phiên '{a.resume}' ({agent.turn} lượt)"))
             else:
                 ui.error(f"không tìm thấy hoặc hỏng phiên '{a.resume}' trong {sess_dir}")

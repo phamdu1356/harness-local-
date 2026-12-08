@@ -11,6 +11,7 @@ python3 -m harness --local DeepSeek   # chọn model theo một phần tên (ho�
 python3 -m harness --local DeepSeek --cpu --think off   # chạy hoàn toàn bằng CPU, không dùng VRAM
 python3 -m harness -p "giải thích main.py" -C ~/code/dự-án
 python3 -m harness --ask              # hỏi duyệt trước khi ghi/xoá/chạy lệnh (mặc định: TOÀN QUYỀN)
+python3 -m harness --sessions         # liệt kê các phiên đã lưu (mỗi phiên một file .harness/sessions/YYYYMMDD-HHMMSS.json)
 python3 -m harness --resume           # mở lại phiên gần nhất (hoặc --resume TÊN; lưu thêm bằng --session TÊN)
 python3 -m harness eval --repeat 3    # chạy bộ eval, xem mục Eval bên dưới
 ```

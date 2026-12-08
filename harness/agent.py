@@ -465,6 +465,7 @@ class Agent:
         from pathlib import Path
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         data = {
+            "id": getattr(self, "session_id", None),
             "messages": self.messages, "summary": self.summary, "ledger": self.ledger, "turn": self.turn,
             "first_live_turn": self.first_live_turn,
             "memory_session": self.memory.session if self.memory else None,
@@ -497,6 +498,8 @@ class Agent:
         self.summary = data.get("summary") if isinstance(data.get("summary"), str) else ""
         self.ledger = data.get("ledger") if isinstance(data.get("ledger"), list) else []
         self.turn, self.first_live_turn = data["turn"], data["first_live_turn"]
+        if isinstance(data.get("id"), str) and data["id"]:
+            self.session_id = data["id"]   # mở lại thì ghi tiếp vào đúng file của phiên đó
         if "todo" in self.tools and isinstance(data.get("todo"), list):
             self.tools["todo"].state[:] = [str(x) for x in data["todo"]]
         gs = data.get("goal_state")
