@@ -22,6 +22,136 @@ DEFAULT_CTX = 16384
 CTX_USABLE = 0.5   # phần context dành cho hội thoại; context nhỏ => mỗi bước nhanh hơn rõ rệt, phần cũ đã có bộ nhớ ngoài
 
 
+SLASH_COMMANDS = {
+    "/help": "xem danh sách lệnh",
+    "/clear": "xoá hội thoại hiện tại",
+    "/context": "xem mức dùng context và bản tóm tắt",
+    "/memory": "thống kê bộ nhớ ngoài",
+    "/forget": "xoá toàn bộ bộ nhớ ngoài",
+    "/restart": "nạp lại code harness mới, giữ nguyên phiên (alias /reload)",
+    "/exit": "thoát (alias /quit)",
+}
+_ALIASES = {"/reload": "/restart", "/quit": "/exit", "/?": "/help"}
+_CMD_RE = re.compile(r"^/[\w?-]*$")
+
+
+def resolve_command(line: str) -> tuple[str | None, list[str]]:
+    """Chuẩn hoá lệnh slash. Trả (lệnh, gợi ý):
+    - (lệnh, [])   khớp đúng, alias, hoặc tiền tố duy nhất (vd '/res' -> '/restart')
+    - (None, [...]) trông giống lệnh nhưng không rõ: danh sách gợi ý
+    - (None, [])   không phải lệnh (gửi cho model)"""
+    if not _CMD_RE.match(line):
+        return None, []
+    line = line.lower()
+    if line in SLASH_COMMANDS:
+        return line, []
+    if line in _ALIASES:
+        return _ALIASES[line], []
+    names = list(SLASH_COMMANDS) + list(_ALIASES)
+    pref = sorted({_ALIASES.get(n, n) for n in names if n.startswith(line)}) if len(line) > 1 else []
+    if len(pref) == 1:
+        return pref[0], []
+    if pref:
+        return None, pref
+    import difflib
+    close = difflib.get_close_matches(line, names, n=3, cutoff=0.7)
+    return None, list(dict.fromkeys(_ALIASES.get(n, n) for n in close)) or list(SLASH_COMMANDS)
+
+
+def command_help(ui, only: list[str] | None = None) -> None:
+    for name in only or SLASH_COMMANDS:
+        ui.w(f"  {ui.c('accent', name.ljust(10))} {ui.c('muted', SLASH_COMMANDS[name])}")
+
+
+def setup_completion() -> None:
+    """Tab để gợi ý/hoàn thành lệnh slash (readline; bỏ qua nếu không có)."""
+    try:
+        import readline
+    except ImportError:
+        return
+    names = sorted(set(SLASH_COMMANDS) | set(_ALIASES) - {"/?"})
+
+    def complete(text, state):
+        buf = readline.get_line_buffer()
+        if not buf.startswith("/") or " " in buf:
+            return None
+        opts = [n + " " for n in names if n.startswith(text)]
+        return opts[state] if state < len(opts) else None
+
+    readline.set_completer(complete)
+    readline.set_completer_delims(" \t\n")
+    if "libedit" in (readline.__doc__ or ""):
+        readline.parse_and_bind("bind ^I rl_complete")
+    else:
+        readline.parse_and_bind("tab: complete")
+        readline.parse_and_bind("set show-all-if-ambiguous on")
+
+
+class RestartRequested(Exception):
+    """/restart: thoát sạch (lưu phiên, tắt MCP/server) rồi main() exec lại tiến trình với code mới."""
+    def __init__(self, session_id: str | None):
+        super().__init__(session_id)
+        self.session_id = session_id
+
+
+_PKG_DIR = Path(__file__).resolve().parent
+
+
+def source_stamp() -> dict[str, float]:
+    """mtime các file .py của harness, để báo khi code đã đổi từ lúc khởi động."""
+    out = {}
+    for f in _PKG_DIR.glob("*.py"):
+        with contextlib.suppress(OSError):
+            out[f.name] = f.stat().st_mtime
+    return out
+
+
+def check_importable() -> str | None:
+    """Thử import code harness mới trong tiến trình con; trả lỗi (str) nếu hỏng, None nếu ổn."""
+    import subprocess
+    env = dict(os.environ)
+    root = str(_PKG_DIR.parent)
+    env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    code = ("import importlib, pkgutil, harness\n"
+            "for m in pkgutil.iter_modules(harness.__path__):\n"
+            "    importlib.import_module('harness.' + m.name)\n")
+    try:
+        r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    if r.returncode != 0:
+        return (r.stderr or r.stdout).strip()[-2000:] or f"exit {r.returncode}"
+    return None
+
+
+def restart_argv(argv: list[str], session_id: str | None) -> list[str]:
+    """argv cho tiến trình mới: bỏ --resume cũ, thêm --resume <phiên hiện tại>."""
+    out, i = [], 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--resume":
+            i += 2 if i + 1 < len(argv) and not argv[i + 1].startswith("-") else 1
+            continue
+        if tok.startswith("--resume="):
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    if session_id:
+        out += ["--resume", session_id]
+    return out
+
+
+def exec_restart(argv: list[str], session_id: str | None) -> None:
+    new = [sys.executable, "-m", "harness", *restart_argv(argv, session_id)]
+    env = dict(os.environ)
+    root = str(_PKG_DIR.parent)   # để `-m harness` luôn trỏ về đúng mã nguồn này
+    if root not in env.get("PYTHONPATH", "").split(os.pathsep):
+        env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    sys.stdout.flush(); sys.stderr.flush()
+    os.execve(sys.executable, new, env)
+
+
 def common_parser() -> argparse.ArgumentParser:
     """Các cờ dùng chung cho REPL và eval."""
     ap = argparse.ArgumentParser(add_help=False)
@@ -198,6 +328,9 @@ def _extract_eval_argv(ap: argparse.ArgumentParser, argv: list[str]) -> list[str
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     ap = _build_parser()
+    if argv and argv[0] == "ctx":
+        from .ctxctl import main as ctx_main
+        return ctx_main(argv[1:])
     eval_argv = _extract_eval_argv(ap, argv)
     if eval_argv is not None:
         from .evals import main as eval_main
@@ -241,6 +374,10 @@ def main(argv: list[str] | None = None) -> int:
     except (LLMError, ServeError) as e:
         print(f"✗ {e}", file=sys.stderr)
         return 1
+    except RestartRequested as r:
+        print("↻ khởi động lại harness ...", flush=True)
+        exec_restart(argv, r.session_id)
+        return 0  # không tới đây (execve thay tiến trình)
 
 
 def _ensure_harness_gitignore(root: Path) -> None:
@@ -337,7 +474,12 @@ def run(a) -> int:
                 return 2
             return 0
         ui.banner(client.model, str(ws.root))
+        setup_completion()
+        stamp = source_stamp()
         while True:
+            if stamp is not None and source_stamp() != stamp:
+                ui.w(ui.c("warn", "◌ code harness đã thay đổi · gõ /restart để nạp bản mới (giữ nguyên phiên)"))
+                stamp = None   # chỉ báo một lần
             try:
                 line = input(ui.prompt()).strip()
             except (EOFError, KeyboardInterrupt):
@@ -345,8 +487,31 @@ def run(a) -> int:
                 return 0
             if not line:
                 continue
-            if line in ("/exit", "/quit"):
+            cmd, hints = resolve_command(line)
+            if cmd is None and _CMD_RE.match(line):
+                if line == "/" or not hints:
+                    ui.w(ui.c("muted", "Các lệnh (Tab để hoàn thành):"))
+                    command_help(ui)
+                else:
+                    ui.w(ui.c("warn", f"Không có lệnh {line}. Ý bạn là:"))
+                    command_help(ui, hints)
+                continue
+            if cmd and cmd != line.lower():
+                ui.w(ui.c("dim", f"→ {cmd}"))
+            line = cmd or line
+            if line == "/help":
+                command_help(ui)
+                continue
+            if line == "/exit":
                 return 0
+            if line == "/restart":
+                ui.w(ui.c("muted", "◌ kiểm tra code harness mới ..."))
+                err = check_importable()
+                if err:
+                    ui.error("code harness mới đang lỗi, chưa khởi động lại (phiên hiện tại vẫn chạy):\n" + err)
+                    continue
+                save()
+                raise RestartRequested(agent.session_id if agent.turn else None)
             if line == "/memory":
                 st = memory.stats() if memory else None
                 ui.w(ui.c("muted", "Bộ nhớ ngoài: " + (", ".join(f"{k} {v}" for k, v in st.items()) or "trống") if memory else "Bộ nhớ ngoài đang tắt."))

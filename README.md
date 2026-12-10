@@ -19,6 +19,9 @@ Tuỳ chọn chính:
 - Kết nối & model: `-m`/`--model`, `--host`, `--local [MODEL]`, `--cpu`, `--threads N`, `--ctx N`, `--port N`, `--effort low|medium|high`, `--think on|off|auto`, `--temperature F`, `--text-tools`. Env: `HARNESS_MODEL`, `LMSTUDIO_HOST`.
 - Chế độ & ngữ cảnh: `-C`/`--cwd`, `-p`/`--prompt`, `--ask`, `--system "..."|@file`, `--max-steps N`, `--no-summary`, `--no-memory`, `--embed MODEL`, `--no-embed`, `--no-sandbox`.
 - Kiểm chứng & chạy dài: `--verify LỆNH`, `--verify-rounds N`, `--goal`, `--step-budget N`, `--max-items N`, `--no-require-tests`, `--oracle SCRIPT`, `--stages`, `--start-stage N`, `--stage-rounds N`, `--resume [TÊN]`, `--session TÊN`.
+- Lệnh REPL: `/help`, `/clear`, `/context`, `/memory`, `/forget`, `/restart` (alias `/reload`), `/exit`. Gõ `/` rồi **Tab** để gợi ý/hoàn thành; gõ tiền tố duy nhất (`/res`) là chạy luôn; gõ sai (`/restat`) thì harness gợi ý lệnh gần nhất, không gửi cho model.
+- **`/restart`:** sau khi sửa code harness, nạp bản mới mà không phải tắt app: kiểm tra import code mới trước (lỗi thì giữ phiên cũ, báo lỗi), lưu phiên, tắt MCP rồi `exec` lại với cùng tham số + `--resume <phiên hiện tại>`. REPL tự báo khi file `harness/*.py` thay đổi. (Với `--local`, llama-server cũng được bật lại.)
+- **Quản lý context (`harness ctx`, Harness Hub dùng):** in JSON về phiên: token đã dùng/ngưỡng tự dọn, số lượt còn trong context/đã đẩy ra, tóm tắt, nhật ký hành động, todo, bộ nhớ dự án. Thao tác: `--action compact` (chỉ giữ lượt cuối, model tóm tắt phần cũ), `clear`, `drop-summary`, `forget-memory`, `delete-note --id N`. Tin nhắn rời khỏi context được lưu ở `archive` trong file phiên để giao diện vẫn hiện đủ lịch sử.
 - Hướng dẫn dự án: đặt `HARNESS.md`, `AGENTS.md` hoặc `CLAUDE.md` ở gốc workspace để tự nạp vào prompt hệ thống.
 
 `--local` bật flash attention, KV cache `q8_0`, `--jinja` (cần cho tool-calling) và tự tắt server khi thoát.

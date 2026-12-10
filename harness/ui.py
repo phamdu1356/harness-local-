@@ -72,7 +72,7 @@ class UI:
         self.w(f"{self.c('accent', '│')} {self.c('bold', 'harness')} {self.c('muted', 'agent cho LLM local')}")
         self.w(f"{self.c('accent', '│')} {self.c('muted', 'model')} {model}")
         self.w(f"{self.c('accent', '│')} {self.c('muted', 'thư mục')} {cwd}")
-        self.w(f"{self.c('accent', '│')} {self.c('dim', '/clear · /context · /memory · /forget · /exit')}")
+        self.w(f"{self.c('accent', '│')} {self.c('dim', '/help · /clear · /context · /memory · /restart · /exit  (Tab gợi ý lệnh)')}")
         self.w(self.c("accent", f"╰{line}"))
 
     def prompt(self) -> str:

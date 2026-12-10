@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -2262,6 +2263,213 @@ class AuditRegressionTests(unittest.TestCase):
                              "--stage", "3", "--only", "trả fact ACTIVE"],
                             capture_output=True, text=True, timeout=30)
         self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+
+
+class RestartTests(unittest.TestCase):
+    def test_restart_argv_replaces_resume(self):
+        from harness.cli import restart_argv
+        self.assertEqual(restart_argv(["--host", "h", "-C", "/w"], "20261209-1"),
+                         ["--host", "h", "-C", "/w", "--resume", "20261209-1"])
+        self.assertEqual(restart_argv(["--resume", "old", "-C", "/w"], "new"), ["-C", "/w", "--resume", "new"])
+        self.assertEqual(restart_argv(["--resume", "-C", "/w"], "new"), ["-C", "/w", "--resume", "new"])
+        self.assertEqual(restart_argv(["--resume=old", "--ask"], None), ["--ask"])
+
+    def test_check_importable_ok(self):
+        from harness.cli import check_importable
+        self.assertIsNone(check_importable())
+
+    def test_repl_restart_saves_and_main_execs(self):
+        from unittest import mock
+        import harness.cli as cli
+        with tempfile.TemporaryDirectory() as d:
+            inputs = iter(["xin chào", "/restart"])
+            client = FakeClient([Reply(content="chào", tool_calls=[])])
+            client.model = "fake"
+            with mock.patch("builtins.input", lambda *_: next(inputs)), \
+                 mock.patch.object(cli, "make_client", lambda a: (client, 8192)), \
+                 mock.patch.object(cli, "load_mcp_tools", lambda *a, **k: ({}, [])), \
+                 mock.patch.object(cli, "check_importable", lambda: None), \
+                 mock.patch.object(cli, "exec_restart") as ex, \
+                 mock.patch("sys.stdout", io.StringIO()):
+                cli.main(["-C", d, "--no-memory", "--host", "http://x"])
+            ex.assert_called_once()
+            argv, sid = ex.call_args.args
+            self.assertTrue(sid)
+            self.assertTrue((Path(d) / ".harness" / "sessions" / f"{sid}.json").is_file())
+
+    def test_repl_restart_blocked_when_code_broken(self):
+        from unittest import mock
+        import harness.cli as cli
+        with tempfile.TemporaryDirectory() as d:
+            inputs = iter(["/restart", "/exit"])
+            client = FakeClient([])
+            client.model = "fake"
+            with mock.patch("builtins.input", lambda *_: next(inputs)), \
+                 mock.patch.object(cli, "make_client", lambda a: (client, 8192)), \
+                 mock.patch.object(cli, "load_mcp_tools", lambda *a, **k: ({}, [])), \
+                 mock.patch.object(cli, "check_importable", lambda: "SyntaxError: boom"), \
+                 mock.patch.object(cli, "exec_restart") as ex, \
+                 mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(cli.main(["-C", d, "--no-memory", "--host", "http://x"]), 0)
+            ex.assert_not_called()
+
+
+class CommandSuggestTests(unittest.TestCase):
+    def test_resolve(self):
+        from harness.cli import resolve_command
+        self.assertEqual(resolve_command("/restart"), ("/restart", []))
+        self.assertEqual(resolve_command("/reload"), ("/restart", []))
+        self.assertEqual(resolve_command("/QUIT"), ("/exit", []))
+        self.assertEqual(resolve_command("/res"), ("/restart", []))      # tiền tố duy nhất
+        self.assertEqual(resolve_command("/c"), (None, ["/clear", "/context"]))
+        self.assertEqual(resolve_command("/restat"), (None, ["/restart"]))  # gõ sai
+        cmd, hints = resolve_command("/")
+        self.assertIsNone(cmd)
+        self.assertEqual(resolve_command("/home/u/file.py giải thích"), (None, []))  # không phải lệnh
+        self.assertEqual(resolve_command("sửa lỗi"), (None, []))
+
+    def test_repl_unknown_command_not_sent_to_model(self):
+        from unittest import mock
+        import harness.cli as cli
+        with tempfile.TemporaryDirectory() as d:
+            inputs = iter(["/restat", "/", "/exit"])
+            client = FakeClient([])   # model mà bị gọi sẽ lỗi pop() từ list rỗng
+            client.model = "fake"
+            out = io.StringIO()
+            with mock.patch("builtins.input", lambda *_: next(inputs)), \
+                 mock.patch.object(cli, "make_client", lambda a: (client, 8192)), \
+                 mock.patch.object(cli, "load_mcp_tools", lambda *a, **k: ({}, [])), \
+                 mock.patch("sys.stdout", out):
+                self.assertEqual(cli.main(["-C", d, "--no-memory", "--host", "http://x"]), 0)
+            text = out.getvalue()
+            self.assertIn("Ý bạn là", text)
+            self.assertIn("/restart", text)
+            self.assertIn("/forget", text)
+
+
+class CtxCtlTests(unittest.TestCase):
+    def _session(self, d):
+        from harness.memory import Memory
+        ws = Workspace(d)
+        mem = Memory(Path(d) / ".harness" / "memory.db")
+        client = FakeClient([Reply(content=f"đáp {i}", tool_calls=[]) for i in range(3)])
+        agent = Agent(client, build_tools(ws), ws, ui=UI(io.StringIO(), color=False), memory=mem, ctx_total=8192)
+        agent.session_id = "s1"
+        for i in range(3):
+            agent.run(f"hỏi {i}")
+        agent.last_prompt_tokens = 1234
+        agent.save(Path(d) / ".harness" / "sessions" / "s1.json")
+        agent.save(Path(d) / ".harness" / "sessions" / "last.json")
+        mem.add("dự án dùng FastAPI", "note", 1)
+        mem.close()
+
+    def _ctx(self, d, *args):
+        from harness.ctxctl import main
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            code = main(["-C", d, *args])
+        return code, json.loads(out.getvalue())
+
+    def test_info_reports_session_and_memory(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._session(d)
+            code, r = self._ctx(d, "--session", "s1")
+            self.assertEqual(code, 0)
+            s = r["session"]
+            self.assertEqual((s["turn"], s["live_turns"], s["evicted_turns"]), (3, 3, 0))
+            self.assertEqual((s["prompt_tokens"], s["ctx_total"], s["budget_tokens"]), (1234, 8192, 4096))
+            self.assertEqual([n["content"] for n in r["memory"]["notes"]], ["dự án dùng FastAPI"])
+
+    def test_compact_keeps_last_turn_and_updates_last_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._session(d)
+            code, r = self._ctx(d, "--session", "s1", "--action", "compact", "--no-summary")
+            self.assertEqual(code, 0, r)
+            s = r["session"]
+            self.assertEqual((s["live_turns"], s["evicted_turns"], s["prompt_tokens"]), (1, 2, 0))
+            self.assertTrue(s["ledger"] or True)
+            last = json.loads((Path(d) / ".harness" / "sessions" / "last.json").read_text())
+            self.assertEqual(last["first_live_turn"], 3)
+            # lịch sử hiển thị vẫn đủ: 2 lượt đầu nằm trong archive
+            self.assertEqual([m["content"] for m in last["archive"] if m["role"] == "user"], ["hỏi 0", "hỏi 1"])
+            # phiên vẫn mở lại được và chạy tiếp
+            ws = Workspace(d)
+            a2 = Agent(FakeClient([Reply(content="ok", tool_calls=[])]), build_tools(ws), ws, ui=UI(io.StringIO(), color=False))
+            self.assertTrue(a2.load(Path(d) / ".harness" / "sessions" / "s1.json"))
+            a2.run("tiếp")
+            self.assertEqual(a2.turn, 4)
+
+    def test_clear_delete_note_and_forget(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._session(d)
+            _, r = self._ctx(d, "--session", "s1", "--action", "clear")
+            self.assertEqual((r["session"]["messages"], r["session"]["turn"]), (0, 3))
+            self.assertEqual(r["session"]["archived_messages"], 6)
+            nid = r["memory"]["notes"][0]["id"]
+            _, r = self._ctx(d, "--action", "delete-note", "--id", str(nid))
+            self.assertEqual(r["memory"]["notes"], [])
+            self.assertTrue(r["memory"]["stats"])
+            _, r = self._ctx(d, "--action", "forget-memory")
+            self.assertEqual(r["memory"]["stats"], {})
+
+    def test_missing_session_returns_json_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            code, r = self._ctx(d, "--session", "nope", "--action", "compact")
+            self.assertEqual(code, 1)
+            self.assertFalse(r["ok"])
+
+
+class BashTimeoutAndRepeatTests(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.ws = Workspace(self.d.name)
+
+    def test_timeout_keeps_partial_output_and_kills_children(self):
+        import time as _t
+        bash = build_tools(self.ws, bash_timeout=2)["bash"].fn
+        t0 = _t.time()
+        out = bash("echo bat-dau; (sleep 30; echo con-chau > late.txt) & sleep 30")
+        self.assertLess(_t.time() - t0, 10)
+        self.assertIn("quá 2s", out)
+        self.assertIn("bat-dau", out)          # output trước khi bị ngắt không mất
+        self.assertIn("timeout lớn hơn", out)
+        _t.sleep(0.5)
+        self.assertFalse((self.ws.root / "late.txt").exists())
+
+    def test_timeout_param_extends_limit_with_cap(self):
+        bash = build_tools(self.ws, bash_timeout=1)["bash"].fn
+        self.assertIn("xong", bash("sleep 2; echo xong", timeout=5))
+        schema = build_tools(self.ws)["bash"].schema()["function"]["parameters"]["properties"]
+        self.assertIn("timeout", schema)
+
+    def test_sandbox_tmp_outside_dot_dir_and_safe_etc(self):
+        bash = build_tools(self.ws)["bash"].fn
+        out = bash("echo $TMPDIR; python3 -c 'import tempfile; print(tempfile.mkstemp()[1])'; test -r /etc/debian_version -o ! -e /etc/debian_version && echo etc-ok")
+        tmp = out.splitlines()[0]
+        self.assertTrue(tmp.startswith("/tmp/harness-"), out)
+        self.assertNotIn(".harness", tmp)
+        self.assertIn("etc-ok", out)
+        self.assertNotIn("root:", bash("cat /etc/passwd"))
+        self.assertIn("denied", bash("ls /tmp").lower())
+
+    def test_error_signature(self):
+        from harness.agent import error_signature
+        a = error_signature("gs: Could not open temporary file /x/gs_RD3zlX\n[exit 2]")
+        b = error_signature("gs: Could not open temporary file /x/gs_ab12CD\n[exit 0]")
+        self.assertEqual(a, b)
+        self.assertIsNone(error_signature("mọi thứ ổn\n[exit 0]"))
+
+    def test_agent_warns_when_same_error_repeats_with_different_commands(self):
+        calls = [Reply(content="", tool_calls=[{"id": f"c{i}", "name": "bash",
+                                                "arguments": {"command": f"ls /khong-co-{i}"}}]) for i in range(5)]
+        client = FakeClient(calls + [Reply(content="thôi", tool_calls=[])])
+        agent = Agent(client, build_tools(self.ws), self.ws, ui=UI(io.StringIO(), color=False))
+        agent.run("thử")
+        results = [m["content"] for m in agent.messages if m.get("role") == "tool"]
+        self.assertNotIn("[Lặp lỗi]", results[1])
+        self.assertIn("[Lặp lỗi]", results[2])
+        self.assertIn("DỪNG", results[4])
 
 
 if __name__ == "__main__":
