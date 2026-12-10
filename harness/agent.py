@@ -53,6 +53,24 @@ def _no_regression(now, baseline) -> bool:
     return now == baseline
 
 
+_ERR_LINE = re.compile(r"error|lỗi|fatal|denied|không đủ quyền|cannot|can't|could not|unable|not found|no module|"
+                       r"exception|traceback|failed|không tìm thấy", re.I)
+
+
+def error_signature(result: str) -> str | None:
+    """Dấu vân tay của lỗi trong kết quả tool: dòng báo lỗi cuối cùng, đã bỏ số/mã ngẫu nhiên.
+    None nếu kết quả trông không có lỗi. Dùng để phát hiện agent thử đi thử lại mà vẫn gặp đúng một lỗi."""
+    m = re.search(r"\[exit (\d+)\]\s*$", result)
+    lines = [l.strip() for l in result.splitlines() if l.strip() and not l.startswith("[")]
+    errs = [l for l in lines if _ERR_LINE.search(l)]
+    failed = result.startswith("LỖI") or (m is not None and m.group(1) != "0")
+    if not errs and not failed:
+        return None
+    line = errs[-1] if errs else (lines[-1] if lines else result[:120])
+    line = re.sub(r"\b[0-9a-f]{6,}\b|_[A-Za-z0-9]{6}\b|\d+", "#", line.lower())
+    return line[:160]
+
+
 REPEAT_FAIL_ADVICE = ("\n[Gợi ý] Kết quả kiểm tra GIỐNG HỆT lần trước dù bạn đã sửa: giả thuyết hiện tại có thể sai. "
                       "Hãy xét chính TEST có sai không (ngày giờ cố định cứng phụ thuộc hôm nay, trạng thái dùng chung giữa các "
                       "test, thứ tự chạy, kỳ vọng sai) thay vì tiếp tục sửa mã; đối chiếu dữ kiện cụ thể với thông báo lỗi.")
@@ -135,6 +153,7 @@ class Agent:
         self._cpt, self._shrink, self._schema_len, self.last_prompt_tokens = 3.0, 1.0, 0, 0
         self._base_system = ""
         self.messages: list[dict] = []
+        self.archive: list[dict] = []   # tin nhắn đã rời khỏi context (để giao diện vẫn hiện đủ lịch sử)
         self.reset()
 
     # ---------- system prompt ----------
@@ -153,6 +172,7 @@ class Agent:
         if self.text_tools:
             specs = "\n".join(json.dumps(t.schema()["function"], ensure_ascii=False) for t in self.tools.values())
             system += TEXT_TOOLS_PROMPT.format(specs=specs)
+        self._archive(self.messages[1:])   # /clear: hội thoại cũ rời context nhưng vẫn còn trong lịch sử hiển thị
         self._base_system, self.summary, self.ledger = system, "", []
         self.goal_state, self._resumed = None, False
         self.last_verify_ok, self.last_verify_output = None, ""
@@ -283,6 +303,17 @@ class Agent:
         if prompt_tokens > 50 and chars:
             self._cpt = min(6.0, max(1.5, 0.5 * self._cpt + 0.5 * chars / prompt_tokens))
 
+    ARCHIVE_MAX_MSGS, ARCHIVE_MAX_CHARS = 600, 4000
+
+    def _archive(self, msgs: list[dict]) -> None:
+        """Cất các tin nhắn rời khỏi context vào lịch sử hiển thị (không gửi cho model)."""
+        for m in msgs:
+            c = dict(m)
+            if isinstance(c.get("content"), str) and len(c["content"]) > self.ARCHIVE_MAX_CHARS:
+                c["content"] = c["content"][:self.ARCHIVE_MAX_CHARS] + f"\n…[cắt bớt {len(m['content']) - self.ARCHIVE_MAX_CHARS} ký tự]"
+            self.archive.append(c)
+        del self.archive[:-self.ARCHIVE_MAX_MSGS]
+
     def _evict_pass(self, budget: int) -> tuple[int, list[dict]]:
         n, evicted = 0, []
         # B2: đẩy cả lượt cũ ra, cho đến khi vừa ngân sách (tối thiểu giữ lượt hiện tại)
@@ -291,6 +322,7 @@ class Agent:
             if len(starts) <= 1:
                 break
             evicted += self.messages[starts[0]:starts[1]]
+            self._archive(self.messages[starts[0]:starts[1]])
             del self.messages[starts[0]:starts[1]]
             self.first_live_turn = self.messages[starts[0]]["_turn"]
             n += 1
@@ -300,6 +332,7 @@ class Agent:
             if not span:
                 break
             evicted += self.messages[span[0]:span[1]]
+            self._archive(self.messages[span[0]:span[1]])
             del self.messages[span[0]:span[1]]
             n += 1
         return n, evicted
@@ -466,11 +499,13 @@ class Agent:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         data = {
             "id": getattr(self, "session_id", None),
-            "messages": self.messages, "summary": self.summary, "ledger": self.ledger, "turn": self.turn,
+            "messages": self.messages, "archive": self.archive, "summary": self.summary, "ledger": self.ledger, "turn": self.turn,
             "first_live_turn": self.first_live_turn,
             "memory_session": self.memory.session if self.memory else None,
             "todo": list(self.tools["todo"].state) if "todo" in self.tools else [],
             "goal_state": self.goal_state,
+            # số đo context của lượt gần nhất (Harness Hub đọc để vẽ thanh context)
+            "ctx": {"prompt_tokens": self.last_prompt_tokens, "total": self.ctx_total or 0, "cpt": round(self._cpt, 3)},
         }
         Path(path).write_text(json.dumps(data, ensure_ascii=False))
 
@@ -495,6 +530,8 @@ class Agent:
         if data is None:
             return False
         self.messages = data["messages"]
+        arc = data.get("archive")
+        self.archive = [m for m in arc if isinstance(m, dict)] if isinstance(arc, list) else []
         self.summary = data.get("summary") if isinstance(data.get("summary"), str) else ""
         self.ledger = data.get("ledger") if isinstance(data.get("ledger"), list) else []
         self.turn, self.first_live_turn = data["turn"], data["first_live_turn"]
@@ -504,6 +541,11 @@ class Agent:
             self.tools["todo"].state[:] = [str(x) for x in data["todo"]]
         gs = data.get("goal_state")
         self.goal_state = gs if isinstance(gs, dict) else None
+        ctx = data.get("ctx") if isinstance(data.get("ctx"), dict) else {}
+        if isinstance(ctx.get("cpt"), (int, float)) and 1.5 <= ctx["cpt"] <= 6.0:
+            self._cpt = float(ctx["cpt"])   # tỉ lệ ký tự/token đã học, đỡ phải đo lại từ đầu
+        if isinstance(ctx.get("prompt_tokens"), int) and not self.last_prompt_tokens:
+            self.last_prompt_tokens = ctx["prompt_tokens"]
         self._resumed = True
         if self.memory and isinstance(data.get("memory_session"), str) and data["memory_session"]:
             self.memory.session = data["memory_session"]
@@ -581,6 +623,7 @@ class Agent:
         empties = 0
         hist: list[tuple[str, dict]] = []
         nst = {"nudged": 0, "todo": 0}
+        err_seen: dict[str, int] = {}   # dấu vân tay lỗi -> số lần gặp trong lượt này
         try:
             for _ in range(self.max_steps):
                 steps += 1
@@ -650,6 +693,18 @@ class Agent:
                             result = self._execute(c["name"], c["arguments"])
                             if seen[key] == 3:
                                 result += "\n[Lưu ý: đây là lần thứ 3 bạn gọi y hệt. Hãy đổi cách tiếp cận.]"
+                            elif (sig := error_signature(result)) and c["name"] in ("bash", "web_fetch"):
+                                # cùng một lỗi lặp lại dù lệnh đã đổi chút ít: thử biến thể tham số không giúp được
+                                err_seen[sig] = err_seen.get(sig, 0) + 1
+                                k = err_seen[sig]
+                                if k == 3:
+                                    result += ("\n[Lặp lỗi] Đây là lần thứ 3 gặp ĐÚNG lỗi này dù bạn đã đổi lệnh. Đổi tham số "
+                                               "không giải quyết được: đọc kỹ dòng lỗi, xác định nguyên nhân gốc (thiếu quyền, "
+                                               "thiếu gói, môi trường/sandbox chặn, hết giờ) rồi chọn CÁCH KHÁC hẳn, hoặc dừng "
+                                               "và báo người dùng việc cần họ làm.")
+                                elif k >= 5:
+                                    result += (f"\n[Lặp lỗi] Lần thứ {k} gặp cùng lỗi. DỪNG thử lại: báo người dùng lỗi gì, "
+                                               "đã thử những gì, và họ cần làm gì (vd cài gói, cấp quyền).")
                     hist.append((c["name"], c["arguments"]))
                     if c["name"] == "todo":
                         nst["todo"] = steps

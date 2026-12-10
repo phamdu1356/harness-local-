@@ -172,7 +172,10 @@ def _walk(base: Path, root: Path | None = None):
                 yield fp
 
 
-def build_tools(ws: Workspace, bash_timeout: int = 60, sandbox: bool = True) -> dict[str, Tool]:
+BASH_MAX_TIMEOUT = 600
+
+
+def build_tools(ws: Workspace, bash_timeout: int = 120, sandbox: bool = True) -> dict[str, Tool]:
     """Tạo bộ tool cơ bản (đọc/ghi/sửa file, glob, grep, bash, web, todo) gắn với workspace ws."""
     todo_state: list[str] = []
     seen_state: dict[str, tuple[int, int]] = {}  # file -> (mtime_ns, size) tại lần model đọc/ghi gần nhất
@@ -268,7 +271,10 @@ def build_tools(ws: Workspace, bash_timeout: int = 60, sandbox: bool = True) -> 
         shutil.rmtree(p) if p.is_dir() else p.unlink()
         return f"Đã xoá {path}"
 
-    def bash(command: str) -> str:
+    def bash(command: str, timeout: int | None = None) -> str:
+        limit = bash_timeout
+        if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0:
+            limit = int(min(timeout, BASH_MAX_TIMEOUT))
         env = {**os.environ, "PAGER": "cat"}
         if sandbox:
             env = _sandbox.clean_env(env)   # model đọc được mọi thứ lệnh của nó in ra: đừng đưa token/khoá API của bạn vào
@@ -278,11 +284,31 @@ def build_tools(ws: Workspace, bash_timeout: int = 60, sandbox: bool = True) -> 
             argv, shell = _sandbox.wrap(command, ws.root), False
         else:
             argv, shell = command, True
+        # nhóm tiến trình riêng: hết giờ thì giết cả cây (pip, gs... con cháu), không để treo pipe
+        proc = subprocess.Popen(argv, shell=shell, cwd=ws.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, errors="replace", stdin=subprocess.DEVNULL, env=env, start_new_session=True)
         try:
-            r = subprocess.run(argv, shell=shell, cwd=ws.root, capture_output=True, text=True,
-                               timeout=bash_timeout, stdin=subprocess.DEVNULL, env=env)
+            stdout, stderr = proc.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
-            return f"LỖI: quá {bash_timeout}s, đã dừng."
+            import signal
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                stdout, stderr = "", ""
+            partial = (stdout or "") + (f"\n[stderr]\n{stderr}" if stderr else "")
+            partial = partial.strip()
+            if len(partial) > 3000:
+                partial = "…" + partial[-3000:]
+            more = (f"gọi lại với tham số timeout lớn hơn (tối đa {BASH_MAX_TIMEOUT}s), hoặc "
+                    if limit < BASH_MAX_TIMEOUT else "")
+            return (f"LỖI: lệnh chạy quá {limit}s nên đã bị dừng (giới hạn thời gian, không phải lỗi của lệnh).\n"
+                    f"Output tới lúc dừng:\n{partial or '(chưa in gì)'}\n"
+                    f"[Gợi ý] Đừng chạy lại y hệt: {more}chạy nền `nohup LỆNH > x.log 2>&1 &` rồi xem `tail x.log`.")
+        r = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
         out = (r.stdout + (f"\n[stderr]\n{r.stderr}" if r.stderr else "")).strip()
         if sandbox and re.search(r"Permission denied|Không đủ quyền|Operation not permitted", out):
             out += ("\n[sandbox] Bạn chỉ truy cập được bên trong thư mục workspace (đây cũng là thư mục hiện tại của "
@@ -359,8 +385,11 @@ def build_tools(ws: Workspace, bash_timeout: int = 60, sandbox: bool = True) -> 
         Tool("move_file", "Đổi tên/di chuyển file hoặc thư mục.",
              {"src": P(S, "nguồn"), "dst": P(S, "đích")}, move_file, True),
         Tool("delete_file", "Xoá file hoặc thư mục.", {"path": P(S, "đường dẫn")}, delete_file, True),
-        Tool("bash", "Chạy lệnh shell trong workspace (không tương tác, timeout 60s). Bị nhốt trong thư mục workspace: không đọc/ghi được gì ngoài đó.",
-             {"command": P(S, "lệnh shell")}, bash, True),
+        Tool("bash", f"Chạy lệnh shell trong workspace (không tương tác, mặc định dừng sau {bash_timeout}s). "
+                     "Bị nhốt trong thư mục workspace: không đọc/ghi được gì ngoài đó.",
+             {"command": P(S, "lệnh shell"),
+              "timeout": P("integer", f"số giây tối đa, mặc định {bash_timeout}, tối đa {BASH_MAX_TIMEOUT} "
+                                      "(đặt lớn cho cài đặt/biên dịch/test lâu)", True)}, bash, True),
         Tool("web_fetch", "Tải một trang web và trả về văn bản thuần.",
              {"url": P(S, "URL http(s)")}, web_fetch, True),
     ]
